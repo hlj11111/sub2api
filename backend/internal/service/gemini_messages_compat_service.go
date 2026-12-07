@@ -706,7 +706,7 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 			if req.Stream {
 				action = "streamGenerateContent"
 			}
-			fullURL, err := buildVertexGeminiAccountURL(account, mappedModel, action, req.Stream)
+			fullURL, err := buildVertexGeminiAccountURL(account, mappedModel, action, req.Stream, "")
 			if err != nil {
 				return nil, "", err
 			}
@@ -1095,6 +1095,7 @@ func (s *GeminiMessagesCompatService) Forward(ctx context.Context, c *gin.Contex
 		ImageCount:                    imageCount,
 		ImageSize:                     imageSize,
 		ImageInputSize:                imageInputSize,
+		UpstreamPriceMultiplier:       VertexUpstreamPriceMultiplier(account, mappedModel, ""),
 	}, nil
 }
 
@@ -1167,6 +1168,8 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 
 	var requestIDHeader string
 	var buildReq func(ctx context.Context) (*http.Request, string, error)
+	// cachedContentLocation 是 Vertex 账号请求引用的显式缓存所在区域，未引用时为空。
+	var cachedContentLocation string
 
 	switch account.Type {
 	case AccountTypeAPIKey:
@@ -1267,8 +1270,9 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 		requestIDHeader = "x-request-id"
 
 	case AccountTypeServiceAccount:
+		cachedContentLocation = geminiCachedContentLocationInBody(body)
 		buildReq = func(ctx context.Context) (*http.Request, string, error) {
-			fullURL, err := buildVertexGeminiAccountURL(account, mappedModel, upstreamAction, useUpstreamStream)
+			fullURL, err := buildVertexGeminiAccountURL(account, mappedModel, upstreamAction, useUpstreamStream, cachedContentLocation)
 			if err != nil {
 				return nil, "", err
 			}
@@ -1638,6 +1642,7 @@ func (s *GeminiMessagesCompatService) ForwardNative(ctx context.Context, c *gin.
 		ImageCount:                    imageCount,
 		ImageSize:                     imageSize,
 		ImageInputSize:                imageInputSize,
+		UpstreamPriceMultiplier:       VertexUpstreamPriceMultiplier(account, mappedModel, cachedContentLocation),
 	}, nil
 }
 
@@ -2235,6 +2240,7 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 	openToolIndex := -1
 	openToolID := ""
 	openToolName := ""
+	var toolBoundary geminiToolCallBoundary
 	var seenToolJSON geminiTextDelta
 
 	reader := newBoundedSSELineReader(resp.Body, s.cfg)
@@ -2302,6 +2308,7 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 					openToolIndex = -1
 					openToolName = ""
 					seenToolJSON.reset()
+					toolBoundary = geminiToolCallBoundary{}
 				}
 				if openBlockType != "thinking" {
 					if openBlockIndex >= 0 {
@@ -2353,6 +2360,7 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 					openToolIndex = -1
 					openToolName = ""
 					seenToolJSON.reset()
+					toolBoundary = geminiToolCallBoundary{}
 				}
 
 				delta := seenText.next(text)
@@ -2398,7 +2406,6 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 
 			if fc, ok := part["functionCall"].(map[string]any); ok && fc != nil {
 				name, _ := fc["name"].(string)
-				args := fc["args"]
 				if strings.TrimSpace(name) == "" {
 					name = "tool"
 				}
@@ -2414,7 +2421,8 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 				}
 
 				// If we receive streamed tool args in pieces, keep a single tool block open and emit deltas.
-				if openToolIndex >= 0 && openToolName != name {
+				argsJSONText := geminiToolCallArgsJSON(fc["args"])
+				if openToolIndex >= 0 && toolBoundary.startsNewBlock(openToolName, seenToolJSON.seen.String(), argsJSONText, fc) {
 					writeSSE(c.Writer, "content_block_stop", map[string]any{
 						"type":  "content_block_stop",
 						"index": openToolIndex,
@@ -2422,6 +2430,7 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 					openToolIndex = -1
 					openToolName = ""
 					seenToolJSON.reset()
+					toolBoundary = geminiToolCallBoundary{}
 				}
 
 				if openToolIndex < 0 {
@@ -2443,21 +2452,8 @@ func (s *GeminiMessagesCompatService) handleStreamingResponse(c *gin.Context, re
 					})
 				}
 
-				argsJSONText := "{}"
-				switch v := args.(type) {
-				case nil:
-					// keep default "{}"
-				case string:
-					if strings.TrimSpace(v) != "" {
-						argsJSONText = v
-					}
-				default:
-					if b, err := json.Marshal(args); err == nil && len(b) > 0 {
-						argsJSONText = string(b)
-					}
-				}
-
 				delta := seenToolJSON.next(argsJSONText)
+				toolBoundary.observe(fc)
 				if delta != "" {
 					writeSSE(c.Writer, "content_block_delta", map[string]any{
 						"type":  "content_block_delta",
@@ -3203,35 +3199,43 @@ func isValidBase64(data string) bool {
 
 func extractGeminiUsage(data []byte) *ClaudeUsage {
 	usage := gjson.GetBytes(data, "usageMetadata")
-	if !usage.Exists() {
+	if !usage.IsObject() {
 		return nil
 	}
-	prompt := int(usage.Get("promptTokenCount").Int())
-	cand := int(usage.Get("candidatesTokenCount").Int())
-	cached := int(usage.Get("cachedContentTokenCount").Int())
-	thoughts := int(usage.Get("thoughtsTokenCount").Int())
+	prompt := usage.Get("promptTokenCount")
+	cand := usage.Get("candidatesTokenCount")
+	cached := usage.Get("cachedContentTokenCount")
+	thoughts := usage.Get("thoughtsTokenCount")
 
 	// 从 candidatesTokensDetails 提取 IMAGE 模态 token 数
-	imageTokens := 0
+	var imageTokens gjson.Result
 	candidateDetails := usage.Get("candidatesTokensDetails")
 	if candidateDetails.Exists() {
 		candidateDetails.ForEach(func(_, detail gjson.Result) bool {
 			if detail.Get("modality").String() == "IMAGE" {
-				imageTokens = int(detail.Get("tokenCount").Int())
+				imageTokens = detail.Get("tokenCount")
 				return false
 			}
 			return true
 		})
 	}
 
+	// A frame without usage counters must not replace usage already seen in the stream.
+	// Explicit zeroes are valid counters.
+	if prompt.Type == gjson.Null && cand.Type == gjson.Null && cached.Type == gjson.Null &&
+		thoughts.Type == gjson.Null && imageTokens.Type == gjson.Null {
+		return nil
+	}
+
 	// 注意：Gemini 的 promptTokenCount 包含 cachedContentTokenCount，
 	// 但 Claude 的 input_tokens 不包含 cache_read_input_tokens，需要减去。
 	// prompt 被拦截时上游可能只报 cachedContentTokenCount，差值下限为 0。
+	cacheReadTokens := int(cached.Int())
 	return &ClaudeUsage{
-		InputTokens:          max(prompt-cached, 0),
-		OutputTokens:         cand + thoughts,
-		CacheReadInputTokens: cached,
-		ImageOutputTokens:    imageTokens,
+		InputTokens:          max(int(prompt.Int())-cacheReadTokens, 0),
+		OutputTokens:         int(cand.Int() + thoughts.Int()),
+		CacheReadInputTokens: cacheReadTokens,
+		ImageOutputTokens:    int(imageTokens.Int()),
 	}
 }
 
@@ -3782,6 +3786,34 @@ func convertClaudeMessagesToGeminiContents(messages any, toolUseIDToName map[str
 			"parts": parts,
 		})
 	}
+	// Gemini/Vertex 拒收「以 functionResponse 开头、后面还跟着其它 part」的最后一个 turn，
+	// 报错文案是误导性的 "Requests ending with a model turn are not supported."。
+	// 客户端在工具结果后紧跟一条 user 文本时（例如 ACP nudge），CC→Claude 的
+	// mergeConsecutiveMessages 会把它并进同一个 user 消息，这里再把尾部的非
+	// functionResponse part 拆成独立的一轮 user，语义顺序不变。
+	if n := len(out); n > 0 {
+		if last, ok := out[n-1].(map[string]any); ok {
+			if parts, ok := last["parts"].([]any); ok {
+				lastFR := -1
+				for i, p := range parts {
+					pm, ok := p.(map[string]any)
+					if !ok {
+						continue
+					}
+					if _, isFR := pm["functionResponse"]; isFR {
+						lastFR = i
+					}
+				}
+				if lastFR >= 0 && lastFR < len(parts)-1 {
+					last["parts"] = parts[:lastFR+1]
+					out = append(out, map[string]any{
+						"role":  "user",
+						"parts": parts[lastFR+1:],
+					})
+				}
+			}
+		}
+	}
 	return out, nil
 }
 
@@ -3975,6 +4007,23 @@ func cleanToolSchema(schema any) any {
 	return cleanToolSchemaNode(schema, true)
 }
 
+// vertexSchemaFields 是 Vertex AI v1 Schema 类型的字段，其它关键字会被上游以 400 拒收
+// （如 Unknown name "propertyNames"），见 https://docs.cloud.google.com/vertex-ai/docs/reference/rest/v1/Schema
+var vertexSchemaFields = map[string]bool{
+	"type": true, "format": true, "title": true, "description": true, "nullable": true, "default": true,
+	"items": true, "minItems": true, "maxItems": true, "enum": true, "properties": true, "propertyOrdering": true,
+	"required": true, "minProperties": true, "maxProperties": true, "minimum": true, "maximum": true,
+	"minLength": true, "maxLength": true, "pattern": true, "example": true, "anyOf": true,
+	"additionalProperties": true, "ref": true, "defs": true,
+}
+
+// vertexSchemaFormats 是同一参考页按类型列出的 format 取值。
+var vertexSchemaFormats = map[string]map[string]bool{
+	"STRING":  {"email": true, "byte": true, "date": true, "date-time": true, "password": true, "enum": true},
+	"NUMBER":  {"float": true, "double": true},
+	"INTEGER": {"int32": true, "int64": true},
+}
+
 func cleanToolSchemaNode(schema any, schemaNode bool) any {
 	if schema == nil {
 		return nil
@@ -3991,6 +4040,7 @@ func cleanToolSchemaNode(schema any, schemaNode bool) any {
 		}
 
 		cleaned := make(map[string]any)
+		dropped := make(map[string]any)
 		for key, value := range v {
 			// 跳过不支持的字段
 			if key == "$schema" || key == "$id" || key == "$ref" ||
@@ -4000,9 +4050,22 @@ func cleanToolSchemaNode(schema any, schemaNode bool) any {
 				key == "deprecated" || key == "examples" {
 				continue
 			}
+			// const 在下方折算为 enum。
+			if key == "const" {
+				continue
+			}
+			if key == "oneOf" {
+				if _, hasAnyOf := v["anyOf"]; !hasAnyOf {
+					key = "anyOf"
+				}
+			}
+			if !vertexSchemaFields[key] {
+				dropped[key] = value
+				continue
+			}
 
 			switch key {
-			case "properties", "dependentSchemas":
+			case "properties", "defs":
 				if propertySchemas, ok := value.(map[string]any); ok {
 					cleanedProperties := make(map[string]any, len(propertySchemas))
 					for propertyName, propertySchema := range propertySchemas {
@@ -4012,24 +4075,9 @@ func cleanToolSchemaNode(schema any, schemaNode bool) any {
 				} else {
 					cleaned[key] = cleanToolSchemaNode(value, false)
 				}
-			case "items", "contains", "propertyNames", "if", "then", "else", "not", "contentSchema",
-				"additionalItems", "unevaluatedItems", "unevaluatedProperties":
+			case "items":
 				cleaned[key] = cleanToolSchemaNode(value, true)
-			case "dependencies":
-				if dependencies, ok := value.(map[string]any); ok {
-					cleanedDependencies := make(map[string]any, len(dependencies))
-					for propertyName, dependency := range dependencies {
-						if dependencySchema, ok := dependency.(map[string]any); ok {
-							cleanedDependencies[propertyName] = cleanToolSchemaNode(dependencySchema, true)
-						} else {
-							cleanedDependencies[propertyName] = cleanToolSchemaNode(dependency, false)
-						}
-					}
-					cleaned[key] = cleanedDependencies
-				} else {
-					cleaned[key] = cleanToolSchemaNode(value, false)
-				}
-			case "anyOf", "allOf", "oneOf", "prefixItems":
+			case "anyOf":
 				if schemas, ok := value.([]any); ok {
 					cleanedSchemas := make([]any, len(schemas))
 					for i, childSchema := range schemas {
@@ -4094,6 +4142,14 @@ func cleanToolSchemaNode(schema any, schemaNode bool) any {
 				}
 			}
 		}
+		if format, ok := cleaned["format"].(string); ok {
+			typeName, _ := cleaned["type"].(string)
+			if !vertexSchemaFormats[typeName][format] {
+				dropped["format"] = format
+				delete(cleaned, "format")
+			}
+		}
+		appendDroppedSchemaConstraints(cleaned, dropped)
 		return cleaned
 	case []any:
 		cleaned := make([]any, len(v))
@@ -4104,6 +4160,38 @@ func cleanToolSchemaNode(schema any, schemaNode bool) any {
 	default:
 		return v
 	}
+}
+
+// appendDroppedSchemaConstraints 把删掉的关键字以提示写进 description 末尾，模型仍能读到这些约束。
+// 按关键字排序，同一份 schema 每次得到相同的请求体。
+func appendDroppedSchemaConstraints(schema map[string]any, dropped map[string]any) {
+	keys := make([]string, 0, len(dropped))
+	for key := range dropped {
+		if !strings.HasPrefix(key, "$") {
+			keys = append(keys, key)
+		}
+	}
+	if len(keys) == 0 {
+		return
+	}
+	sort.Strings(keys)
+	hints := make([]string, 0, len(keys))
+	for _, key := range keys {
+		value, isString := dropped[key].(string)
+		if !isString {
+			encoded, err := json.Marshal(dropped[key])
+			if err != nil {
+				continue
+			}
+			value = string(encoded)
+		}
+		hints = append(hints, key+": "+value)
+	}
+	hint := "[Constraint: " + strings.Join(hints, ", ") + "]"
+	if description, _ := schema["description"].(string); strings.TrimSpace(description) != "" {
+		hint = description + " " + hint
+	}
+	schema["description"] = hint
 }
 
 func normalizeGeminiEnum(values []any) ([]any, bool) {
