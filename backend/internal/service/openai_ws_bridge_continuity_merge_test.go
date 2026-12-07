@@ -111,11 +111,15 @@ func TestOpenAIWSHTTPBridgeContinuityPreservesAssistantHistoryWithinBudget(t *te
 				items := gjson.GetBytes(upstream.bodies[1], "input").Array()
 				require.Len(t, items, 3, "replay must retain the original user input, assistant output and new input")
 				require.Equal(t, "user", items[0].Get("role").String())
-				require.Contains(t, items[0].Raw, "first question")
+				require.Equal(t, "first question", items[0].Get("content").String())
 				require.Equal(t, "assistant", items[1].Get("role").String())
-				require.Equal(t, assistantText, items[1].Get("content.0.text").String())
+				// Grok normalizes an assistant output without a status into a
+				// text message before forwarding. Assert the exact full text in
+				// that upstream representation, not the collected output shape.
+				require.Equal(t, gjson.String, items[1].Get("content").Type)
+				require.Equal(t, assistantText, items[1].Get("content").String())
 				require.Equal(t, "user", items[2].Get("role").String())
-				require.Contains(t, items[2].Raw, "next question")
+				require.Equal(t, "next question", items[2].Get("content").String())
 				require.False(t, gjson.GetBytes(upstream.bodies[1], "previous_response_id").Exists())
 			}
 			require.Equal(t, reserved, connectionHistory.bytes, "all bridge-owned history reservations must be released")
