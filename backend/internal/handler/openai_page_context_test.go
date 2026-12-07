@@ -65,7 +65,9 @@ func TestNormalizeCodexTerminalInfoIssue8991(t *testing.T) {
 	c, _ := gin.CreateTestContext(w)
 	require.False(t, h.validateFunctionCallOutputRequest(c, body, zap.NewNop()))
 	require.Equal(t, 400, w.Code)
-	require.Contains(t, w.Body.String(), "function_call_output requires call_id")
+	require.Equal(t, "LOCAL_TOOL_CALL_ID_MISSING", gjson.Get(w.Body.String(), "error.code").String())
+	require.Equal(t, "invalid_request_error", gjson.Get(w.Body.String(), "error.type").String())
+	require.Contains(t, gjson.Get(w.Body.String(), "error.message").String(), "HTTP 工具结果必须提供 call_id")
 
 	got, changed := normalizeCodexUntrustedContext(body)
 	require.True(t, changed)
@@ -137,7 +139,9 @@ func TestNormalizeCodexTerminalInfoPreservesUnrelatedResults(t *testing.T) {
 	c, _ := gin.CreateTestContext(w)
 	require.False(t, h.validateFunctionCallOutputRequest(c, got, zap.NewNop()))
 	require.Equal(t, 400, w.Code)
-	require.Contains(t, w.Body.String(), "function_call_output requires call_id")
+	require.Equal(t, "LOCAL_TOOL_CALL_ID_MISSING", gjson.Get(w.Body.String(), "error.code").String())
+	require.Equal(t, "invalid_request_error", gjson.Get(w.Body.String(), "error.type").String())
+	require.Contains(t, gjson.Get(w.Body.String(), "error.message").String(), "HTTP 工具结果必须提供 call_id")
 }
 
 func TestNormalizeCodexAgentContextUnknownNames(t *testing.T) {
@@ -158,7 +162,9 @@ func TestNormalizeCodexAgentContextUnknownNames(t *testing.T) {
 	c, _ := gin.CreateTestContext(w)
 	require.False(t, h.validateFunctionCallOutputRequest(c, body, zap.NewNop()))
 	require.Equal(t, 400, w.Code)
-	require.Contains(t, w.Body.String(), "function_call_output requires call_id")
+	require.Equal(t, "LOCAL_TOOL_CALL_ID_MISSING", gjson.Get(w.Body.String(), "error.code").String())
+	require.Equal(t, "invalid_request_error", gjson.Get(w.Body.String(), "error.type").String())
+	require.Contains(t, gjson.Get(w.Body.String(), "error.message").String(), "HTTP 工具结果必须提供 call_id")
 
 	got, changed := normalizeCodexUntrustedContext(body)
 	require.True(t, changed)
@@ -218,7 +224,9 @@ func TestNormalizeCodexAgentContextKeepsToolOutputsRejected(t *testing.T) {
 			c, _ := gin.CreateTestContext(w)
 			require.False(t, h.validateFunctionCallOutputRequest(c, body, zap.NewNop()))
 			require.Equal(t, 400, w.Code)
-			require.Contains(t, w.Body.String(), "function_call_output requires call_id")
+			require.Equal(t, "LOCAL_TOOL_CALL_ID_MISSING", gjson.Get(w.Body.String(), "error.code").String())
+			require.Equal(t, "invalid_request_error", gjson.Get(w.Body.String(), "error.type").String())
+			require.Contains(t, gjson.Get(w.Body.String(), "error.message").String(), "HTTP 工具结果必须提供 call_id")
 		})
 	}
 }
@@ -234,7 +242,9 @@ func TestNormalizeCodexAgentContextLeavesCallIDItems(t *testing.T) {
 	c, _ := gin.CreateTestContext(w)
 	require.False(t, h.validateFunctionCallOutputRequest(c, body, zap.NewNop()))
 	require.Equal(t, 400, w.Code)
-	require.Contains(t, w.Body.String(), "item_reference")
+	require.Equal(t, "LOCAL_TOOL_REFERENCE_MISSING", gjson.Get(w.Body.String(), "error.code").String())
+	require.Equal(t, "invalid_request_error", gjson.Get(w.Body.String(), "error.type").String())
+	require.Contains(t, gjson.Get(w.Body.String(), "error.message").String(), "缺少与 call_id 匹配的历史引用")
 }
 
 func TestNormalizeCodexAdditionalUntrustedContext(t *testing.T) {
@@ -252,7 +262,9 @@ func TestNormalizeCodexAdditionalUntrustedContext(t *testing.T) {
 			c, _ := gin.CreateTestContext(w)
 			require.False(t, h.validateFunctionCallOutputRequest(c, body, zap.NewNop()))
 			require.Equal(t, 400, w.Code)
-			require.Contains(t, w.Body.String(), "function_call_output requires call_id")
+			require.Equal(t, "LOCAL_TOOL_CALL_ID_MISSING", gjson.Get(w.Body.String(), "error.code").String())
+			require.Equal(t, "invalid_request_error", gjson.Get(w.Body.String(), "error.type").String())
+			require.Contains(t, gjson.Get(w.Body.String(), "error.message").String(), "HTTP 工具结果必须提供 call_id")
 
 			got, changed := normalizeCodexUntrustedContext(body)
 			require.True(t, changed)
