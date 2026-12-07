@@ -87,8 +87,23 @@ a continuation with missing history. Existing suites cover requested-model
 charges, explicit billing sources, account policies, checkpoint recovery,
 conflicting request fields and the selected Retry-After patch.
 
-Full CI, security checks and the simple dry-run build are pending. Results and
-exact tested commits will be recorded here after completion.
+Completed on 2026-12-07:
+
+- Full [CI](https://github.com/hlj11111/sub2api/actions/runs/47737119168)
+  passed for `4e39f94f9e6df753ee484b45140fcc131c3a20e3`: frontend,
+  release helpers, shell checks, golangci-lint, backend unit tests and integration
+  tests.
+- [Security Scan](https://github.com/hlj11111/sub2api/actions/runs/47737119181)
+  passed for the same commit.
+- The [simple amd64 dry-run build](https://github.com/hlj11111/sub2api/actions/runs/47735795739)
+  passed for `b24e92b0a99fe7206d33548ca2ff79b2fddf9607`, using
+  `simple_release=true` and `dry_run=true`. Subsequent changes through the tested
+  CI commit affect only test files and this document; application and build
+  inputs are identical. No release or image was published.
+
+The final validation-record commit changes only this document. Production
+remains on `0.2.21-custom.1`; no production migrations, backup/restore exercises
+or service switching were performed as part of this code upgrade.
 
 ## Deployment acceptance notes
 
