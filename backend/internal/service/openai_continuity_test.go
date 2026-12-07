@@ -212,7 +212,7 @@ func TestOpenAIContinuityHTTPBridgeRejectsUnprovenHistoryBeforeSending(t *testin
 			ctx := context.WithValue(context.Background(), openAIContinuityKey{}, &openAIContinuityState{enabled: true})
 			upstream := &httpUpstreamRecorder{}
 			svc := &OpenAIGatewayService{httpUpstream: upstream}
-			result, err := svc.proxyOpenAIWSHTTPBridgeTurn(ctx, nil, &Account{ID: 1, Platform: PlatformOpenAI, Type: kind}, "token", []byte("{\"previous_response_id\":\"resp_unknown\",\"input\":\"next\"}"), 0, "gpt-5", "", "", "", "", 1, func([]byte) error { return nil })
+			result, err := svc.proxyOpenAIWSHTTPBridgeTurn(ctx, nil, &Account{ID: 1, Platform: PlatformOpenAI, Type: kind}, "token", []byte("{\"previous_response_id\":\"resp_unknown\",\"input\":\"next\"}"), 0, "gpt-5", "", "", "", "", 1, nil, func([]byte) error { return nil })
 			require.Nil(t, result)
 			require.ErrorIs(t, err, ErrOpenAIContextIncomplete)
 			require.Nil(t, upstream.lastBody)
