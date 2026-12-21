@@ -59,6 +59,25 @@ func TestUserAccountPolicyIntersectionAndLiveRevocation(t *testing.T) {
 	require.ErrorIs(t, CheckAccountAccess(ctx, 20, nil), ErrAccountAccessDenied)
 	require.NoError(t, CheckAccountAccess(context.Background(), 20, nil))
 }
+
+func TestUserAccountPolicyChecksTargetGroupAtSelectionWithoutSnapshot(t *testing.T) {
+	origin, target := int64(1), int64(2)
+	repo := &policyTestRepo{policies: map[int64]map[int64]bool{target: {}}}
+	ctx := WithUserAccountPolicy(context.Background(), NewUserAccountPolicyService(repo, nil), 7, &origin)
+	account := &Account{ID: 20}
+	released := 0
+	release := func() { released++ }
+	selection, err := (&GatewayService{}).newSelectionResult(ctx, &target, account, true, release, nil)
+	require.ErrorIs(t, err, ErrAccountAccessDenied)
+	require.Nil(t, selection)
+	require.Equal(t, 1, released)
+
+	selection, err = (&OpenAIGatewayService{}).newAcquiredSelectionResult(ctx, &target, account, release)
+	require.ErrorIs(t, err, ErrAccountAccessDenied)
+	require.Nil(t, selection)
+	require.Equal(t, 2, released)
+}
+
 func TestUserAccountPolicyFailureClosedAndEmptyList(t *testing.T) {
 	repo := &policyTestRepo{policies: map[int64]map[int64]bool{1: {}}}
 	group := int64(1)

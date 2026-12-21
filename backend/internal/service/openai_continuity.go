@@ -230,6 +230,9 @@ func (s *OpenAIGatewayService) selectContinuityAccount(ctx context.Context, req 
 	if NormalizeOpenAICompatiblePlatform(req.Platform) != PlatformOpenAI || req.RequiredImageCapability != "" || req.RequiredCapability == OpenAIEndpointCapabilityEmbeddings || req.RequiredCapability == OpenAIEndpointCapabilityAlphaSearch || req.RequiredCapability == OpenAIEndpointCapabilityLive {
 		return nil, decision, false, nil
 	}
+	if s.checkChannelPricingRestriction(ctx, req.GroupID, req.RequestedModel) {
+		return nil, decision, true, fmt.Errorf("%w supporting model: %s (channel pricing restriction)", ErrNoAvailableAccounts, req.RequestedModel)
+	}
 	if st := continuityState(ctx); st != nil {
 		st.mu.Lock()
 		st.previousResponseID = strings.TrimSpace(req.PreviousResponseID)
@@ -259,7 +262,8 @@ func (s *OpenAIGatewayService) selectContinuityAccount(ctx context.Context, req 
 		}
 		if selection != nil && selection.Account != nil {
 			a := selection.Account
-			if CheckAccountAccess(ctx, a.ID, req.GroupID) == nil && s.openAIAccountMatchesSchedulingGroup(a, req.GroupID) && helper.isAccountRequestCompatible(ctx, a, req) && helper.isAccountTransportCompatible(a, req.RequiredTransport) {
+			ownerCtx := withOpenAIImageSizeStickyAccount(ctx, a.ID)
+			if s.openAIAccountMatchesSchedulingGroup(a, req.GroupID) && helper.isAccountRequestCompatible(ownerCtx, a, req) && helper.isAccountTransportCompatible(a, req.RequiredTransport) {
 				decision.Layer, decision.StickyPreviousHit, decision.SelectedAccountID, decision.SelectedAccountType = openAIAccountScheduleLayerPreviousResponse, true, a.ID, a.Type
 				return selection, decision, true, nil
 			}
@@ -359,7 +363,9 @@ func (s *OpenAIGatewayService) waitForContinuityRecovery(ctx context.Context, ac
 		}
 		candidate := *a
 		candidate.RateLimitResetAt, candidate.OverloadUntil, candidate.TempUnschedulableUntil = nil, nil, nil
-		if !candidate.IsSchedulable() || !candidate.IsModelSupported(req.RequestedModel) || !s.openAIAccountMatchesSchedulingGroup(a, req.GroupID) {
+		if !candidate.IsSchedulable() || !s.openAIAccountMatchesSchedulingGroup(a, req.GroupID) ||
+			!openAISchedulingPlatformMatchesAccount(ctx, a, req.Platform) || (req.RequirePrivacySet && !a.IsPrivacySet()) ||
+			!openAISchedulingModelSupported(ctx, &candidate, req.RequestedModel, req.RequireCompact) {
 			return nil
 		}
 		if st := continuityState(ctx); st != nil && st.balanced {

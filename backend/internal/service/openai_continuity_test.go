@@ -45,6 +45,53 @@ func TestOpenAIContinuityMissingHistoryCannotMoveEvenWithToolCoverage(t *testing
 	require.NotContains(t, fields, "previous_response_id")
 }
 
+func TestOpenAICompositePoolPreviousOwnerPrivacyRecheck(t *testing.T) {
+	resetOpenAIAdvancedSchedulerSettingCacheForTest()
+	defer resetOpenAIAdvancedSchedulerSettingCacheForTest()
+	group := &Group{ID: 19, Platform: PlatformComposite, Status: StatusActive, Hydrated: true, RequirePrivacySet: true}
+	pool := WithCompositeCandidatePlatforms(context.Background(), []string{PlatformOpenAI, PlatformDeepseek})
+	pool = context.WithValue(pool, ctxkey.Group, group)
+	for _, tc := range []struct {
+		name       string
+		continuity bool
+	}{
+		{"legacy skips the rejected owner once", false},
+		{"continuity refuses to move response history", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := pool
+			if tc.continuity {
+				ctx = context.WithValue(ctx, openAIContinuityKey{}, &openAIContinuityState{})
+			}
+			accounts := []Account{
+				compositePoolTestAccount(1, PlatformOpenAI, group.ID, 0, map[string]any{"my-model": "gpt-4o"}),
+				compositePoolTestAccount(2, PlatformDeepseek, group.ID, 1, map[string]any{"my-model": "deepseek-chat"}),
+			}
+			svc := newCompositePoolTestService(accounts, &compositePoolTestCache{})
+			var released []int64
+			svc.concurrencyService = NewConcurrencyService(schedulerTestConcurrencyCache{releasedIDs: &released})
+			store := svc.getOpenAIWSStateStore()
+			require.NoError(t, store.BindResponseAccount(ctx, group.ID, "resp_private", 1, time.Hour))
+
+			selection, decision, err := svc.SelectAccountWithScheduler(ctx, &group.ID, "resp_private", "", "my-model", nil, OpenAIUpstreamTransportAny, false)
+			require.False(t, decision.StickyPreviousHit)
+			require.Equal(t, []int64{1}, released, "a vetoed owner must release its slot exactly once")
+			if tc.continuity {
+				require.ErrorIs(t, err, ErrOpenAIContinuityUnavailable)
+				require.Nil(t, selection)
+			} else {
+				require.NoError(t, err)
+				require.NotNil(t, selection)
+				require.EqualValues(t, 2, selection.Account.ID)
+				selection.ReleaseFunc()
+			}
+			bound, err := store.GetResponseAccount(ctx, group.ID, "resp_private")
+			require.NoError(t, err)
+			require.EqualValues(t, 1, bound)
+		})
+	}
+}
+
 func TestOpenAIContinuityDiagnosticsDistinguishMissingSessionAndBinding(t *testing.T) {
 	for _, tc := range []struct {
 		hash   string

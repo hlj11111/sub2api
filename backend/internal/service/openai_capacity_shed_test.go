@@ -642,9 +642,88 @@ func TestOpenAIStreamProcessingFailureAfterOutputIsRecorded(t *testing.T) {
 			require.True(t, ok)
 			require.NotEmpty(t, events)
 			event := events[len(events)-1]
-			require.Equal(t, "stream_failed", event.Kind)
+			require.Equal(t, "stream_failed_after_output", event.Kind)
 			require.Equal(t, "rid-processing-failure", event.UpstreamRequestID)
 			require.Contains(t, event.Message, "An error occurred while processing your request")
+		})
+	}
+}
+
+// 真实降载序列里上游可能只推 event: error 就直接断流。该帧在 Codex 账号上会被
+// 抑制并在 EOF 合成 response.failed，在 API-key 账号上则原样转发；两种情况下
+// 都必须留下 stream_failed_after_output 运维记录，且保留原始错误体。
+func TestOpenAIStreamBareErrorAfterOutputIsRecorded(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	stream := strings.Join([]string{
+		"event: response.created",
+		`data: {"type":"response.created","response":{"id":"resp_bare_capacity"}}`,
+		"",
+		"event: response.output_text.delta",
+		`data: {"type":"response.output_text.delta","delta":"partial"}`,
+		"",
+		"event: error",
+		`data: {"type":"error","error":{"type":"invalid_request_error","message":"Selected model is at capacity. Please try a different model."},"sequence_number":2}`,
+		"",
+	}, "\n")
+
+	tests := []struct {
+		name             string
+		passthrough      bool
+		accountType      string
+		wantsSynthesized bool
+	}{
+		{name: "native OAuth synthesizes terminal failure", accountType: AccountTypeOAuth, wantsSynthesized: true},
+		{name: "passthrough OAuth synthesizes terminal failure", passthrough: true, accountType: AccountTypeOAuth, wantsSynthesized: true},
+		// API-key accounts do not use the Codex terminal synthesis; the bare error
+		// frame is forwarded as-is and has to be recorded when it is seen.
+		{name: "native API key records forwarded error", accountType: AccountTypeAPIKey},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			svc := &OpenAIGatewayService{cfg: &config.Config{Gateway: config.GatewayConfig{MaxLineSize: defaultMaxLineSize}}}
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+			resp := &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(stream)),
+				Header:     http.Header{"X-Request-Id": []string{"rid-bare-capacity-after-output"}},
+			}
+			account := &Account{ID: 42, Platform: PlatformOpenAI, Type: tt.accountType, Name: "codex-account"}
+
+			var err error
+			if tt.passthrough {
+				_, err = svc.handleStreamingResponsePassthrough(c.Request.Context(), resp, c, account, time.Now(), "gpt-5.6-terra", "gpt-5.6-terra")
+			} else {
+				_, err = svc.handleStreamingResponse(c.Request.Context(), resp, c, account, time.Now(), "gpt-5.6-terra", "gpt-5.6-terra")
+			}
+
+			require.Error(t, err)
+			var failoverErr *UpstreamFailoverError
+			require.False(t, errors.As(err, &failoverErr), "post-output failures must not fail over")
+			body := rec.Body.String()
+			require.Contains(t, body, "partial")
+			if tt.wantsSynthesized {
+				require.NotContains(t, body, "event: error")
+				require.Equal(t, 1, strings.Count(body, "event: response.failed"))
+			} else {
+				require.Contains(t, body, "event: error")
+				require.NotContains(t, body, "event: response.failed")
+			}
+			require.Contains(t, body, "Selected model is at capacity")
+
+			rawEvents, ok := c.Get(OpsUpstreamErrorsKey)
+			require.True(t, ok)
+			events, ok := rawEvents.([]*OpsUpstreamErrorEvent)
+			require.True(t, ok)
+			require.Len(t, events, 1, "one post-output failure must produce exactly one ops record")
+			event := events[0]
+			require.Equal(t, "stream_failed_after_output", event.Kind)
+			require.Equal(t, "rid-bare-capacity-after-output", event.UpstreamRequestID)
+			require.Equal(t, int64(42), event.AccountID)
+			require.Equal(t, http.StatusBadGateway, event.UpstreamStatusCode)
+			require.Contains(t, event.Message, "Selected model is at capacity")
 		})
 	}
 }
@@ -653,10 +732,11 @@ func TestOpenAIStreamProcessingFailureAfterOutputIsRecorded(t *testing.T) {
 // 依赖其原码解析重试延时）必须原样保留。
 func TestSanitizeOpenAICapacityShedErrorCodeForClient(t *testing.T) {
 	cases := []struct {
-		name        string
-		payload     string
-		wantChanged bool
-		wantContain string
+		name           string
+		payload        string
+		wantChanged    bool
+		wantContain    string
+		wantNotContain []string
 	}{
 		{
 			name:        "failed事件嵌套code改写",
@@ -683,10 +763,25 @@ func TestSanitizeOpenAICapacityShedErrorCodeForClient(t *testing.T) {
 			wantContain: `"code":"server_error"`,
 		},
 		{
-			name:        "rate_limit不改写",
-			payload:     `{"type":"response.failed","response":{"error":{"code":"rate_limit_exceeded","message":"try again in 3s"}}}`,
-			wantChanged: false,
-			wantContain: `"code":"rate_limit_exceeded"`,
+			name:           "剥离error帧headers中的retry-after并清理空headers",
+			payload:        `{"type":"error","error":{"code":"server_is_overloaded","headers":{"retry-after":"326","retry-after-ms":"326000"},"message":"Our servers are currently overloaded. Please try again later.","type":"service_unavailable_error"},"sequence_number":3}`,
+			wantChanged:    true,
+			wantContain:    `"code":"server_error"`,
+			wantNotContain: []string{`"retry-after"`, `"retry-after-ms"`, `"headers"`},
+		},
+		{
+			name:           "上游中转已改写为server_error时仍剥离retry-after与直接重试延时字段",
+			payload:        `{"type":"error","error":{"code":"server_error","headers":{"retry-after":"326","retry-after-ms":"326000","x-request-id":"req_123"},"retry_after":326,"resets_in_seconds":326,"message":"Our servers are currently overloaded. Please try again later.","type":"service_unavailable_error"},"sequence_number":3}`,
+			wantChanged:    true,
+			wantContain:    `"x-request-id":"req_123"`,
+			wantNotContain: []string{`"retry-after"`, `"retry-after-ms"`, `"retry_after"`, `"resets_in_seconds"`},
+		},
+		{
+			name:           "rate_limit保留原码与retry-after",
+			payload:        `{"type":"response.failed","response":{"error":{"code":"rate_limit_exceeded","headers":{"retry-after":"30"},"resets_in_seconds":30,"message":"try again in 30s"}}}`,
+			wantChanged:    false,
+			wantContain:    `"retry-after":"30"`,
+			wantNotContain: nil,
 		},
 		{
 			name:        "普通server_error不改写",
@@ -709,6 +804,9 @@ func TestSanitizeOpenAICapacityShedErrorCodeForClient(t *testing.T) {
 			if changed {
 				require.NotContains(t, string(out), "server_is_overloaded")
 				require.NotContains(t, string(out), "slow_down")
+			}
+			for _, forbidden := range tc.wantNotContain {
+				require.NotContains(t, string(out), forbidden)
 			}
 		})
 	}
