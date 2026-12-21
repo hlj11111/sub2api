@@ -227,7 +227,18 @@ func CompleteOpenAIContinuity(ctx context.Context, account *Account) {
 
 func (s *OpenAIGatewayService) selectContinuityAccount(ctx context.Context, req OpenAIAccountScheduleRequest) (*AccountSelectionResult, OpenAIAccountScheduleDecision, bool, error) {
 	decision := OpenAIAccountScheduleDecision{}
-	if NormalizeOpenAICompatiblePlatform(req.Platform) != PlatformOpenAI || req.RequiredImageCapability != "" || req.RequiredCapability == OpenAIEndpointCapabilityEmbeddings || req.RequiredCapability == OpenAIEndpointCapabilityAlphaSearch || req.RequiredCapability == OpenAIEndpointCapabilityLive {
+	if NormalizeOpenAICompatiblePlatform(req.Platform) != PlatformOpenAI || req.RequiredImageCapability != "" {
+		return nil, decision, false, nil
+	}
+	switch req.RequiredCapability {
+	case OpenAIEndpointCapabilityEmbeddings, OpenAIEndpointCapabilityAlphaSearch, OpenAIEndpointCapabilityLive, OpenAIEndpointCapabilityCodexVideoRead:
+		// Video file IDs refer to gateway staging. The bridge owns the upload failover boundary.
+		return nil, decision, false, nil
+	}
+	// Managed HTTP pool continuations have their own cross-platform owner selector
+	// and a mandatory StickyPreviousHit guard before forwarding. A local OpenAI
+	// session lease could override the pool's pin or mask its retryable errors.
+	if st := continuityState(ctx); st != nil && st.handlerDone != nil && req.PreviousResponseID != "" && openAICompositePoolActive(ctx) {
 		return nil, decision, false, nil
 	}
 	if s.checkChannelPricingRestriction(ctx, req.GroupID, req.RequestedModel) {

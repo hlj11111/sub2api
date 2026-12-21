@@ -75,7 +75,7 @@ func parseAccountSecurityResponse(body []byte, chat bool) (securityObservation, 
 	var result securityObservation
 	var text strings.Builder
 	for _, part := range p.textOrder {
-		text.WriteString(part.String())
+		_, _ = text.WriteString(part.String())
 	}
 	result.Text = text.String()
 	for _, call := range p.calls {
@@ -105,9 +105,9 @@ func appendSecurityValue(dst *strings.Builder, value string, delta bool) {
 		if dst.String() == value {
 			return
 		}
-		dst.WriteByte('\n')
+		_ = dst.WriteByte('\n')
 	}
-	dst.WriteString(value)
+	_, _ = dst.WriteString(value)
 }
 
 func (p *securityResponseParser) text(output, part int64, value string, delta bool) {
@@ -171,7 +171,7 @@ func (p *securityResponseParser) observeResponses(event string, data gjson.Resul
 		call := p.call(0, index, firstNonEmpty(data.Get("item_id").String(), data.Get("call_id").String()), kind+"_call")
 		appendSecurityValue(&call.name, data.Get("name").String(), false)
 		if strings.HasSuffix(event, ".delta") {
-			call.args.WriteString(data.Get("delta").String())
+			appendSecurityValue(&call.args, data.Get("delta").String(), true)
 		} else {
 			appendSecurityValue(&call.args, securityCallArguments(data), false)
 		}

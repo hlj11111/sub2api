@@ -717,7 +717,7 @@ func (h *OpenAIGatewayHandler) Responses(c *gin.Context) {
 	// Generate session hash (header first; fallback to prompt_cache_key)
 	sessionHash := h.gatewayService.GenerateSessionHash(c, sessionHashBody)
 	finishContinuity := service.ManageOpenAIResponsesContinuity(c.Request.Context(), sessionHashBody,
-		requestPlatform == service.PlatformOpenAI && !imageIntent)
+		requestPlatform == service.PlatformOpenAI && !imageIntent && !videoRead)
 	defer finishContinuity()
 	if h.rejectIfCyberSessionBlocked(c, apiKey, sessionHashBody, reqModel, cyberBlockFormatResponses) {
 		return
@@ -3045,6 +3045,7 @@ func (h *OpenAIGatewayHandler) ResponsesWebSocket(c *gin.Context) {
 		return
 	}
 
+	service.SetOpenAIHTTPResponseOwner(c, subject.UserID, apiKey.ID)
 	reqLog := requestLogger(
 		c,
 		"handler.openai_gateway.responses_ws",

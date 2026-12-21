@@ -3321,15 +3321,10 @@ func testIngressPreflightReplayWithContext(t *testing.T, continuity bool) {
 	secondWrite := requestToJSONString(secondWrites[0])
 	require.False(t, gjson.Get(secondWrite, "previous_response_id").Exists())
 	items := gjson.Get(secondWrite, "input").Array()
-	callIndex := 1
-	if continuity {
-		callIndex = 2
-	}
+	const callIndex = 2
 	require.Len(t, items, callIndex+2)
-	if continuity {
-		require.Equal(t, "assistant", items[1].Get("role").String())
-		require.Contains(t, items[1].Raw, "Preserve the decision before calling the tool")
-	}
+	require.Equal(t, "assistant", items[1].Get("role").String())
+	require.Contains(t, items[1].Raw, "Preserve the decision before calling the tool")
 	require.Equal(t, "message", items[0].Get("type").String())
 	require.Equal(t, "function_call", items[callIndex].Get("type").String())
 	require.Equal(t, "call_replay_1", items[callIndex].Get("call_id").String())

@@ -64,6 +64,15 @@ func (u *wsReplayFailoverUpstream) DoWithTLS(req *http.Request, proxyURL string,
 }
 
 func TestOpenAIResponsesWebSocket_CurrentTurnReplayAfterContinuationIsNotRejected(t *testing.T) {
+	t.Run("full transcript may move", func(t *testing.T) {
+		testCurrentTurnReplayAfterContinuation(t, true)
+	})
+	t.Run("opaque parent stays on the original account", func(t *testing.T) {
+		testCurrentTurnReplayAfterContinuation(t, false)
+	})
+}
+
+func testCurrentTurnReplayAfterContinuation(t *testing.T, fullHistory bool) {
 	gin.SetMode(gin.TestMode)
 	upstream := &wsReplayFailoverUpstream{calls: map[int64]int{}, bodies: map[int64][][]byte{}}
 
@@ -188,15 +197,36 @@ func TestOpenAIResponsesWebSocket_CurrentTurnReplayAfterContinuationIsNotRejecte
 	require.NoError(t, err)
 	require.Equal(t, "resp_f1_turn1", gjson.GetBytes(msg, "response.id").String(), string(msg))
 
-	// Turn 2 fails on 9921 with 429 -> current-turn failover replay on 9922.
-	write(c2, `{"type":"response.create","model":"gpt-5.1","previous_response_id":"resp_f1_turn1","input":[{"type":"message","role":"user","content":"turn2"}]}`)
+	// Turn 2 fails on 9921 with 429. The seed was sent on a different socket,
+	// so a delta alone cannot be replayed on 9922.
+	if fullHistory {
+		write(c2, `{"type":"response.create","model":"gpt-5.1","input":[
+			{"type":"message","role":"user","content":"seed"},
+			{"type":"message","role":"assistant","content":"ok-resp_f1_seed"},
+			{"type":"message","role":"user","content":"turn1"},
+			{"type":"message","role":"assistant","content":"ok-resp_f1_turn1"},
+			{"type":"message","role":"user","content":"turn2"}
+		]}`)
+	} else {
+		write(c2, `{"type":"response.create","model":"gpt-5.1","previous_response_id":"resp_f1_turn1","input":[{"type":"message","role":"user","content":"turn2"}]}`)
+	}
 	msg, err = readUntilTerminal(c2)
+	upstream.mu.Lock()
+	defer upstream.mu.Unlock()
+	require.Len(t, upstream.bodies[9921], 3)
+	require.Equal(t, "resp_f1_seed", gjson.GetBytes(upstream.bodies[9921][1], "previous_response_id").String())
+	if !fullHistory {
+		require.Equal(t, coderws.StatusTryAgainLater, coderws.CloseStatus(err))
+		require.Equal(t, "resp_f1_turn1", gjson.GetBytes(upstream.bodies[9921][2], "previous_response_id").String())
+		require.Empty(t, upstream.bodies[9922])
+		return
+	}
 	require.NoError(t, err, "connection closed instead of replaying on replacement account")
 	require.Equal(t, "response.completed", gjson.GetBytes(msg, "type").String(), string(msg))
 	require.Equal(t, "resp_f1_replayed", gjson.GetBytes(msg, "response.id").String())
 
-	upstream.mu.Lock()
-	defer upstream.mu.Unlock()
 	require.Len(t, upstream.bodies[9922], 1)
 	require.False(t, gjson.GetBytes(upstream.bodies[9922][0], "previous_response_id").Exists())
+	require.Contains(t, string(upstream.bodies[9922][0]), "ok-resp_f1_seed")
+	require.Contains(t, string(upstream.bodies[9922][0]), "ok-resp_f1_turn1")
 }

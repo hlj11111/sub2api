@@ -444,18 +444,25 @@ func TestCompositePoolReasoningPolicyDenyReleasesSelectorSlot(t *testing.T) {
 func TestNonCompositePoolPreviousResponseIDStillForwards(t *testing.T) {
 	upstream := &captureUpstream{}
 	group := &service.Group{ID: poolPolicyGroupID, Platform: service.PlatformOpenAI, Status: service.StatusActive}
-	router, openAIGateway := newCompositePoolPolicyTestRouter(t, poolPolicyRouterInput{
+	router, _ := newCompositePoolPolicyTestRouter(t, poolPolicyRouterInput{
 		group:    group,
 		accounts: []service.Account{newPoolPolicyAccount(4211, service.PlatformOpenAI, 1)},
 		upstream: upstream,
 	})
-	require.NoError(t, openAIGateway.BindOpenAIHTTPResponseOwner(context.Background(), poolPolicyGroupID, "resp_owned", poolPolicyUserID, 4202))
+	// A real first turn establishes both the downstream owner and the upstream account.
+	first := postPoolPolicyRequest(t, router, "/v1/responses", `{"model":"deepseek-flash","input":"first","stream":false}`)
+	require.Equal(t, http.StatusOK, first.Code, first.Body.String())
+	responseID := gjson.GetBytes(first.Body.Bytes(), "id").String()
+	require.NotEmpty(t, responseID)
 
 	w := postPoolPolicyRequest(t, router, "/v1/responses",
-		`{"model":"deepseek-flash","input":"hi","previous_response_id":"resp_owned","stream":false}`)
+		`{"model":"deepseek-flash","input":"hi","previous_response_id":"`+responseID+`","stream":false}`)
 
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	require.NotEmpty(t, upstream.capturedSnapshot(), "non-pool requests keep the existing prevID forwarding behavior")
+	captured := upstream.capturedSnapshot()
+	require.Len(t, captured, 2)
+	require.Equal(t, captured[0].accountID, captured[1].accountID)
+	require.Equal(t, responseID, gjson.GetBytes(captured[1].body, "previous_response_id").String())
 }
 
 // 池策略 cap 按 attempt 应用：deepseek 账号首跳失败后 failover 到 openai，

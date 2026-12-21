@@ -248,7 +248,9 @@ func prepareOpenAIWSHTTPBridgeBody(account *Account, payload []byte) ([]byte, er
 	}
 	delete(body, "type")
 	delete(body, "generate")
-	delete(body, "previous_response_id")
+	if account == nil || !account.IsOpenAIApiKey() {
+		delete(body, "previous_response_id")
+	}
 	deleteOpenAIResponsesNoneReasoningEffortFromObject(account, body)
 	body["stream"] = true
 	return json.Marshal(body)
@@ -479,10 +481,24 @@ func (s *OpenAIGatewayService) proxyOpenAIWSHTTPBridgeTurn(
 	if err := CheckAccountAccess(ctx, account.ID, nil); err != nil {
 		return nil, err
 	}
-	// The ingress replay path removes this ID only after proving completeness.
-	// Do not let the legacy body normalizer silently discard an unresolved chain.
-	if continuityEnabled(ctx) && strings.TrimSpace(gjson.GetBytes(payload, "previous_response_id").String()) != "" {
-		return nil, openAIContextIncomplete(ctx, "http_bridge_unresolved_previous_response", account.ID)
+	// A reconnect can resume a stored response on its original API-key account.
+	// The parent remains opaque, so neither a user match nor an account match
+	// alone authorizes forwarding it.
+	if parent := strings.TrimSpace(gjson.GetBytes(payload, "previous_response_id").String()); continuityEnabled(ctx) && parent != "" {
+		if c == nil || !account.IsOpenAIApiKey() || s.isOpenAIWSStoreDisabledInRequestRaw(payload, account) {
+			return nil, openAIContextIncomplete(ctx, "http_bridge_unresolved_previous_response", account.ID)
+		}
+		groupID := getOpenAIGroupIDFromContext(c)
+		rawOwner, _ := c.Get(openAIHTTPResponseOwnerContextKey)
+		owner, _ := rawOwner.(openAIHTTPResponseOwner)
+		owned, err := s.ValidateOpenAIHTTPResponseOwner(ctx, groupID, parent, owner.userID, owner.apiKeyID)
+		if err != nil || !owned {
+			return nil, openAIContextIncomplete(ctx, "previous_response_owner_missing", account.ID)
+		}
+		boundID, err := s.getOpenAIWSStateStore().GetResponseAccount(ctx, groupID, parent)
+		if err != nil || boundID != account.ID {
+			return nil, openAIContextIncomplete(ctx, "http_bridge_unresolved_previous_response", account.ID)
+		}
 	}
 	responseModelObserver := &upstreamResponseModelObserver{}
 

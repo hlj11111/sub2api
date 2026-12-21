@@ -741,9 +741,6 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			// or turn 1 sticky-routed to the API-key account bound to that response ID.
 			if parent := currentBridgePayload.previousResponseID; parent != "" {
 				resolvedInConnection := parent == bridgeLastResponseID && bridgeReplayInputExists && len(bridgeReplayInput) > 0
-				if continuityEnabled(ctx) && (!bridgeHistoryComplete || !resolvedInConnection) {
-					return openAIContextIncomplete(ctx, "ws_bridge_replay_history_incomplete", account.ID)
-				}
 				resolvedBoundAPIKey := turn == 1 &&
 					account != nil &&
 					account.IsOpenAIApiKey() &&
@@ -753,7 +750,10 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 						boundAccountID, getErr := stateStore.GetResponseAccount(ctx, groupID, parent)
 						return getErr == nil && boundAccountID == account.ID
 					}()
-				if !resolvedInConnection && !resolvedBoundAPIKey && (account == nil || account.Platform != PlatformGrok) {
+				if !resolvedInConnection && !resolvedBoundAPIKey && continuityEnabled(ctx) {
+					return openAIContextIncomplete(ctx, "ws_bridge_replay_history_incomplete", account.ID)
+				}
+				if !resolvedInConnection && !resolvedBoundAPIKey && account.Platform != PlatformGrok {
 					return NewOpenAIWSClientCloseError(
 						coderws.StatusPolicyViolation,
 						"previous_response_id cannot be resolved on this connection; resend full input without previous_response_id",
@@ -811,7 +811,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				}
 				turnAccountFailoverInput, turnAccountFailoverInputExists = turnItems, turnItemsExists
 			}
-			if needsBridgeReplay && turnReplayInputExists && (!continuityEnabled(ctx) || bridgeHistoryComplete) {
+			if needsBridgeReplay && turnReplayInputExists && bridgeHistoryComplete {
 				updatedPayload, setInputErr := setOpenAIWSPayloadInputSequence(
 					currentBridgePayload.payloadRaw,
 					turnReplayInput,
@@ -820,10 +820,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				if setInputErr != nil {
 					return fmt.Errorf("set websocket http bridge replay input: %w", setInputErr)
 				}
-				bridgePayloadRaw = updatedPayload
-				if continuityEnabled(ctx) && bridgeHistoryComplete {
-					bridgePayloadRaw = RemovePreviousResponseIDFromBody(bridgePayloadRaw)
-				}
+				bridgePayloadRaw = RemovePreviousResponseIDFromBody(updatedPayload)
 				bridgePayloadBytes = len(bridgePayloadRaw)
 				logOpenAIWSModeInfo(
 					"ingress_ws_http_bridge_replay_input account_id=%d turn=%d input_items=%d previous_response_id_present=%v has_tool_output=%v",
@@ -893,7 +890,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 					if retryPayloadErr != nil {
 						return fmt.Errorf("build websocket current-turn failover payload: %w", retryPayloadErr)
 					}
-					if !retrySafe || (continuityEnabled(ctx) && !bridgeHistoryComplete) {
+					if !retrySafe || !bridgeHistoryComplete {
 						retryPayload = nil
 					}
 					return newOpenAIWSCurrentTurnFailoverError(bridgeErr, retryPayload)
@@ -951,10 +948,7 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 			if result.UpstreamTerminalEvent == "response.completed" || result.UpstreamTerminalEvent == "response.done" {
 				bridgeLastResponseID = responseID
 				CompleteOpenAIContinuity(ctx, account)
-			}
-			if responseID != "" && stateStore != nil {
-				ttl := s.openAIWSResponseStickyTTL()
-				logOpenAIWSBindResponseAccountWarn(groupID, account.ID, responseID, stateStore.BindResponseAccount(ctx, groupID, responseID, account.ID, ttl))
+				s.bindHTTPResponseAccount(ctx, c, account, responseID)
 			}
 			nextClientMessage, readErr := readClientMessage()
 			if readErr != nil {
@@ -1492,8 +1486,9 @@ func (s *OpenAIGatewayService) ProxyResponsesWebSocketFromClient(
 				}
 				if isTerminalEvent {
 					var replayInput []json.RawMessage
-					if continuityEnabled(ctx) || (account.IsOpenAIOAuthLike() && lease.initializedWithoutWebSearch()) {
-						// Continuity recovery and search activation both require complete output.
+					if continuityEnabled(ctx) || len(replayCollector.items) > 0 || (account.IsOpenAIOAuthLike() && lease.initializedWithoutWebSearch()) {
+						// A tool result can force a reconnect. Keep the assistant message
+						// beside its calls so the replay is complete in both scheduling modes.
 						replayInput = replayCollector.AllItems()
 					} else {
 						replayInput = replayCollector.Items()
