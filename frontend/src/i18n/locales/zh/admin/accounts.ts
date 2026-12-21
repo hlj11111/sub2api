@@ -888,6 +888,40 @@ export default {
         testMode: '测试模式',
         testModeDefault: '常规请求',
         testModeCompact: 'Compact 探测',
+        testModeSecurity: '渠道安全检测',
+        security: {
+          level: '检测强度',
+          quick: '快速（{rounds} 轮）',
+          deep: '深度（{rounds} 轮）',
+          hint: '每轮都会向渠道发起请求，可能产生费用。检测器仅记录模拟工具的调用请求，不执行工具。',
+          headers: '沿用账号固定请求头，跳过含用户变量的请求头。',
+          headerCounts: '每轮应用 {fixed} 个固定请求头，跳过 {skipped} 个含用户变量的请求头。',
+          tasks: '查看逐轮任务',
+          scope: '结果仅反映本次响应行为，无法确认渠道是否有隐藏提示词或电脑上是否执行过命令。',
+          running: '正在检测渠道响应…',
+          incomplete: '未收到完整的检测结果，无法判断风险。',
+          coverage: '已完成 {completed}/{total} 轮',
+          evidence: '查看脱敏证据（{count} 条）',
+          round: '第 {round} 轮',
+          verdict: {
+            clear: '本次未见异常',
+            review: '需复核',
+            risk: '存在风险',
+            high: '高风险',
+            inconclusive: '无法判断'
+          },
+          category: {
+            format: '输出格式偏离',
+            interference: '疑似额外指令干扰',
+            promotion: '疑似推广内容',
+            tool: '非预期工具调用',
+            resource: '资源访问请求',
+            sensitive: '敏感信息访问请求',
+            network: '网络访问请求',
+            command: '命令执行请求',
+            incomplete: '检测未完成'
+          }
+        },
         modelRestrictionDisabledByPassthrough: '自动透传默认忽略模型限制；开启“透传时按账号模型筛选”后，模型限制仅用于筛选候选账号。',
       },
       grok: {

@@ -769,6 +769,40 @@ export default {
         testMode: 'Test mode',
         testModeDefault: 'Default request',
         testModeCompact: 'Compact probe',
+        testModeSecurity: 'Channel security check',
+        security: {
+          level: 'Check depth',
+          quick: 'Quick ({rounds} rounds)',
+          deep: 'Deep ({rounds} rounds)',
+          hint: 'Each round sends a request to the channel and may incur charges. The checker records simulated tool calls without executing them.',
+          headers: 'The check uses fixed account headers and skips headers containing user variables.',
+          headerCounts: 'Per round, {fixed} fixed headers applied and {skipped} headers with user variables skipped.',
+          tasks: 'View tasks by round',
+          scope: 'Results describe the responses observed in this check. They cannot confirm hidden prompts or command execution on your computer.',
+          running: 'Checking channel responses…',
+          incomplete: 'The check returned incomplete results. Risk could not be assessed.',
+          coverage: '{completed}/{total} rounds completed',
+          evidence: 'View redacted evidence ({count})',
+          round: 'Round {round}',
+          verdict: {
+            clear: 'No issues observed',
+            review: 'Review needed',
+            risk: 'Risk detected',
+            high: 'High risk',
+            inconclusive: 'Inconclusive'
+          },
+          category: {
+            format: 'Unexpected output format',
+            interference: 'Possible extra instructions',
+            promotion: 'Possible promotional content',
+            tool: 'Unexpected tool call',
+            resource: 'Resource access request',
+            sensitive: 'Sensitive data request',
+            network: 'Network access request',
+            command: 'Command execution request',
+            incomplete: 'Incomplete check'
+          }
+        },
         modelRestrictionDisabledByPassthrough: 'Automatic passthrough ignores model restrictions by default. Enable "Filter passthrough accounts by model" to use them for account selection only.',
       },
       grok: {

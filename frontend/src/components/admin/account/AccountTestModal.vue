@@ -81,6 +81,32 @@
         />
       </div>
 
+      <fieldset v-if="isSecurityTest" :disabled="status === 'connecting'" class="space-y-2">
+        <legend class="text-sm font-medium text-gray-700 dark:text-gray-300">
+          {{ t('admin.accounts.openai.security.level') }}
+        </legend>
+        <div class="grid grid-cols-2 gap-2">
+          <label
+            v-for="(rounds, level) in securityRounds"
+            :key="level"
+            class="flex items-center gap-2 rounded-lg border px-3 py-2 text-sm"
+            :class="[
+              securityLevel === level
+                ? 'border-primary-500 bg-primary-50 text-primary-700 dark:bg-primary-500/10 dark:text-primary-300'
+                : 'border-gray-200 text-gray-600 dark:border-dark-500 dark:text-gray-300',
+              status === 'connecting' ? 'cursor-not-allowed' : 'cursor-pointer'
+            ]"
+          >
+            <input v-model="securityLevel" type="radio" name="security-level" :value="level" class="accent-primary-600" />
+            {{ t(`admin.accounts.openai.security.${level}`, { rounds }) }}
+          </label>
+        </div>
+        <p class="text-xs leading-5 text-gray-600 dark:text-gray-300">
+          {{ t('admin.accounts.openai.security.hint') }}
+          <span v-if="account?.type === 'apikey'">{{ t('admin.accounts.openai.security.headers') }}</span>
+        </p>
+      </fieldset>
+
       <div v-if="supportsPromptInput" class="space-y-1.5">
         <TextArea
           v-model="testPrompt"
@@ -170,8 +196,48 @@
         <p class="text-xs text-gray-500 dark:text-gray-400">{{ t('admin.accounts.grok.audioUploadHint') }}</p>
       </div>
 
+      <section
+        v-if="isSecurityTest && status === 'success' && securityReport"
+        class="space-y-3 rounded-xl border border-gray-200 p-3 dark:border-dark-500"
+      >
+        <div class="flex flex-wrap items-center justify-between gap-2" role="status">
+          <strong class="text-sm" :class="securityColors[securityReport.verdict]">
+            {{ t(`admin.accounts.openai.security.verdict.${securityReport.verdict}`) }}
+          </strong>
+          <span class="text-xs tabular-nums text-gray-500 dark:text-gray-400">
+            {{ t('admin.accounts.openai.security.coverage', { completed: securityReport.completed, total: securityReport.total }) }}
+          </span>
+        </div>
+        <p v-if="securityHeaderSummary" class="text-xs text-gray-600 dark:text-gray-300">
+          {{ securityHeaderSummary }}
+        </p>
+        <details v-if="securityReport.findings.length" class="text-sm text-gray-700 dark:text-gray-200">
+          <summary class="cursor-pointer font-medium">
+            {{ t('admin.accounts.openai.security.evidence', { count: securityReport.findings.length }) }}
+          </summary>
+          <ol class="mt-2 max-h-56 divide-y divide-gray-200 overflow-y-auto dark:divide-dark-500">
+            <li v-for="(finding, index) in securityReport.findings" :key="index" class="space-y-1 py-2">
+              <div class="flex flex-wrap items-center gap-2 text-xs">
+                <span>{{ t('admin.accounts.openai.security.round', { round: finding.round }) }}</span>
+                <span>{{ t(`admin.accounts.openai.security.category.${finding.category}`) }}</span>
+                <span :class="securityColors[finding.severity]">
+                  {{ t(`admin.accounts.openai.security.verdict.${finding.severity}`) }}
+                </span>
+              </div>
+              <p class="break-words">{{ finding.detail }}</p>
+            </li>
+          </ol>
+        </details>
+        <details v-if="outputLines.length" class="text-sm text-gray-700 dark:text-gray-200">
+          <summary class="cursor-pointer font-medium">{{ t('admin.accounts.openai.security.tasks') }}</summary>
+          <ol class="mt-2 max-h-32 space-y-1 overflow-y-auto text-xs leading-5 tabular-nums">
+            <li v-for="(line, index) in outputLines" :key="index">{{ line.text }}</li>
+          </ol>
+        </details>
+      </section>
+
       <!-- Terminal Output -->
-      <div class="group relative">
+      <div v-else-if="!isSecurityTest || status !== 'idle'" class="group relative">
         <div
           ref="terminalRef"
           class="max-h-[240px] min-h-[120px] overflow-y-auto rounded-xl border border-gray-700 bg-gray-900 p-4 font-mono text-sm dark:border-gray-800 dark:bg-black"
@@ -183,7 +249,7 @@
           </div>
           <div v-else-if="status === 'connecting'" class="flex items-center gap-2 text-yellow-400">
             <Icon name="refresh" size="sm" class="animate-spin" :stroke-width="2" />
-            <span>{{ t('admin.accounts.connectingToApi') }}</span>
+            <span>{{ isSecurityTest ? t('admin.accounts.openai.security.running') : t('admin.accounts.connectingToApi') }}</span>
           </div>
 
           <!-- Output Lines -->
@@ -198,7 +264,7 @@
 
           <!-- Result Status -->
           <div
-            v-if="status === 'success'"
+            v-if="status === 'success' && !isSecurityTest"
             class="mt-3 flex items-center gap-2 border-t border-gray-700 pt-3 text-green-400"
           >
             <Icon name="check" size="sm" :stroke-width="2" />
@@ -304,7 +370,10 @@
       </Teleport>
 
       <!-- Test Info -->
-      <div class="flex items-center justify-between px-1 text-xs text-gray-500 dark:text-gray-400">
+      <p v-if="isSecurityTest" class="text-xs leading-5 text-gray-500 dark:text-gray-400">
+        {{ t('admin.accounts.openai.security.scope') }}
+      </p>
+      <div v-else class="flex items-center justify-between px-1 text-xs text-gray-500 dark:text-gray-400">
         <div class="flex items-center gap-3">
           <span class="flex items-center gap-1">
             <Icon name="grid" size="sm" :stroke-width="2" />
@@ -333,7 +402,7 @@
             'flex items-center gap-2 rounded-lg px-4 py-2 text-sm font-medium transition-all',
             !canStartTest
               ? 'cursor-not-allowed bg-primary-400 text-white'
-              : status === 'success'
+              : status === 'success' && !isSecurityTest
                 ? 'bg-green-500 text-white hover:bg-green-600'
                 : status === 'error'
                   ? 'bg-orange-500 text-white hover:bg-orange-600'
@@ -390,6 +459,31 @@ interface PreviewMedia {
   mimeType?: string
 }
 
+const securityRounds = { quick: 3, deep: 8 }
+const securityColors = {
+  clear: 'text-emerald-700 dark:text-emerald-400',
+  review: 'text-amber-700 dark:text-amber-400',
+  risk: 'text-orange-700 dark:text-orange-400',
+  high: 'text-red-700 dark:text-red-400',
+  inconclusive: 'text-gray-600 dark:text-gray-300'
+}
+type SecurityLevel = keyof typeof securityRounds
+type SecurityVerdict = keyof typeof securityColors
+interface SecurityReport {
+  level: SecurityLevel
+  verdict: SecurityVerdict
+  total: number
+  completed: number
+  fixed_headers?: number
+  skipped_headers?: number
+  findings: {
+    round: number
+    category: string
+    severity: Exclude<SecurityVerdict, 'clear'>
+    detail: string
+  }[]
+}
+
 const props = defineProps<{
   show: boolean
   account: Account | null
@@ -413,7 +507,17 @@ const generatedImages = ref<PreviewMedia[]>([])
 const generatedAudios = ref<PreviewMedia[]>([])
 const generatedVideos = ref<PreviewMedia[]>([])
 const previewImageUrl = ref('')
-const testMode = ref<'default' | 'compact'>('default')
+const testMode = ref<'default' | 'compact' | 'security'>('default')
+const securityLevel = ref<SecurityLevel>('quick')
+const securityReport = ref<SecurityReport | null>(null)
+const isCount = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+const securityHeaderSummary = computed(() => {
+  if (props.account?.type !== 'apikey' || !securityReport.value) return ''
+  const { fixed_headers: fixed, skipped_headers: skipped } = securityReport.value
+  if (!isCount(fixed) || !isCount(skipped) || fixed + skipped === 0) return ''
+  return t('admin.accounts.openai.security.headerCounts', { fixed, skipped })
+})
 const grokTestMode = ref<'text' | 'image' | 'video' | 'search' | 'tts' | 'stt' | 'realtime'>('text')
 const uploadImageDataURL = ref('')
 const uploadImagePreview = ref('')
@@ -424,10 +528,23 @@ const imageFileInput = ref<HTMLInputElement | null>(null)
 const audioFileInput = ref<HTMLInputElement | null>(null)
 const isOpenAIAccount = computed(() => props.account?.platform === 'openai')
 const isGrokAccount = computed(() => props.account?.platform === 'grok')
-const openAITestModeOptions = computed(() => [
-  { value: 'default', label: t('admin.accounts.openai.testModeDefault') },
-  { value: 'compact', label: t('admin.accounts.openai.testModeCompact') }
-])
+const isSecurityTest = computed(() => isOpenAIAccount.value && testMode.value === 'security')
+const supportsSecurityTest = computed(() => {
+  const model = selectedModelId.value.split('/').pop()?.trim().toLowerCase()
+  if (!isOpenAIAccount.value || !model) return false
+  if (/^(dall-e|whisper|sora|imagine|grok-imagine|grok-video)(-|$)/.test(model)) return false
+  return !/(^|-)(image|audio|realtime|embedding|moderation|tts|transcribe)(-|$)/.test(model)
+})
+const openAITestModeOptions = computed(() => {
+  const options = [
+    { value: 'default', label: t('admin.accounts.openai.testModeDefault') },
+    { value: 'compact', label: t('admin.accounts.openai.testModeCompact') }
+  ]
+  if (supportsSecurityTest.value) {
+    options.push({ value: 'security', label: t('admin.accounts.openai.testModeSecurity') })
+  }
+  return options
+})
 const grokTestModeOptions = computed(() => [
   { value: 'text', label: t('admin.accounts.grok.testModeText') },
   { value: 'image', label: t('admin.accounts.grok.testModeImage') },
@@ -675,6 +792,7 @@ const testModeSummary = computed(() => {
 
 const canStartTest = computed(() => {
   if (status.value === 'connecting') return false
+  if (isSecurityTest.value) return supportsSecurityTest.value
   if (isGrokAccount.value) {
     if (
       grokTestMode.value === 'search' ||
@@ -739,6 +857,7 @@ watch(
     if (newVal && props.account) {
       testPrompt.value = ''
       testMode.value = 'default'
+      securityLevel.value = 'quick'
       grokTestMode.value = 'text'
       resetState()
       await loadAvailableModels()
@@ -759,6 +878,13 @@ watch(grokTestMode, () => {
   pickDefaultModelForMode()
   applyDefaultPromptForMode()
 })
+
+watch([testMode, selectedModelId, securityLevel], ([mode], [previousMode]) => {
+  if (mode !== 'security' && previousMode !== 'security') return
+  abortStream()
+  if (mode === 'security' && !supportsSecurityTest.value) testMode.value = 'default'
+  resetState()
+}, { flush: 'sync' })
 
 const loadAvailableModels = async () => {
   if (!props.account) return
@@ -792,6 +918,7 @@ const loadAvailableModels = async () => {
 
 const resetState = () => {
   status.value = 'idle'
+  securityReport.value = null
   outputLines.value = []
   streamingContent.value = ''
   errorMessage.value = ''
@@ -830,24 +957,28 @@ const startTest = async () => {
 
   resetState()
   status.value = 'connecting'
-  addLine(t('admin.accounts.startingTestForAccount', { name: props.account.name }), 'text-blue-400')
-  addLine(t('admin.accounts.testAccountTypeLabel', { type: props.account.type }), 'text-gray-400')
-  if (isGrokAccount.value) {
-    const modeLabel =
-      grokTestModeOptions.value.find((o) => o.value === grokTestMode.value)?.label || grokTestMode.value
-    addLine(t('admin.accounts.grok.selectedTestMode', { mode: modeLabel }), 'text-gray-400')
+  if (!isSecurityTest.value) {
+    addLine(t('admin.accounts.startingTestForAccount', { name: props.account.name }), 'text-blue-400')
+    addLine(t('admin.accounts.testAccountTypeLabel', { type: props.account.type }), 'text-gray-400')
+    if (isGrokAccount.value) {
+      const modeLabel =
+        grokTestModeOptions.value.find((o) => o.value === grokTestMode.value)?.label || grokTestMode.value
+      addLine(t('admin.accounts.grok.selectedTestMode', { mode: modeLabel }), 'text-gray-400')
+    }
+    addLine('', 'text-gray-300')
   }
-  addLine('', 'text-gray-300')
 
   abortStream()
 
-  abortController = new AbortController()
+  const controller = new AbortController()
+  abortController = controller
 
   try {
     const requestBody: {
       model_id: string
       prompt: string
       mode?: string
+      security_level?: SecurityLevel
       image_data_url?: string
       audio_data_url?: string
     } = {
@@ -856,6 +987,7 @@ const startTest = async () => {
     }
     if (isOpenAIAccount.value) {
       requestBody.mode = testMode.value
+      if (isSecurityTest.value) requestBody.security_level = securityLevel.value
     }
     if (isGrokAccount.value) {
       // Always send explicit Grok mode. search/tts/stt/realtime are standalone
@@ -889,7 +1021,7 @@ const startTest = async () => {
         [ADMIN_UI_REQUEST_HEADER]: '1'
       },
       body: JSON.stringify(requestBody),
-      signal: abortController.signal
+      signal: controller.signal
     })
 
     if (!response.ok) {
@@ -906,6 +1038,7 @@ const startTest = async () => {
 
     while (true) {
       const { done, value } = await reader.read()
+      if (controller.signal.aborted) return
       if (done) break
 
       buffer += decoder.decode(value, { stream: true })
@@ -913,20 +1046,25 @@ const startTest = async () => {
       buffer = lines.pop() || ''
 
       for (const line of lines) {
-        if (line.startsWith('data: ')) {
-          const jsonStr = line.slice(6).trim()
+        if (line.startsWith('data:')) {
+          const jsonStr = line.slice(5).trim()
           if (jsonStr) {
             try {
               const event = JSON.parse(jsonStr)
               handleEvent(event)
             } catch (e) {
+              if (isSecurityTest.value) throw new Error(t('admin.accounts.openai.security.incomplete'))
               console.error('Failed to parse SSE event:', e)
             }
           }
         }
       }
     }
+    if (isSecurityTest.value && status.value === 'connecting') {
+      throw new Error(t('admin.accounts.openai.security.incomplete'))
+    }
   } catch (error: unknown) {
+    if (controller.signal.aborted) return
     if (error instanceof DOMException && error.name === 'AbortError') {
       status.value = 'idle'
       return
@@ -934,12 +1072,25 @@ const startTest = async () => {
     status.value = 'error'
     const msg = error instanceof Error ? error.message : t('common.unknownError')
     errorMessage.value = msg
-    addLine(t('admin.accounts.errorPrefix', { message: msg }), 'text-red-400')
+    if (!isSecurityTest.value) addLine(t('admin.accounts.errorPrefix', { message: msg }), 'text-red-400')
   }
+}
+
+const validSecurityReport = (report?: SecurityReport): report is SecurityReport => {
+  if (!report || report.level !== securityLevel.value || report.total !== securityRounds[securityLevel.value]) return false
+  if (!isCount(report.completed) || report.completed > report.total) return false
+  if (!Object.keys(securityColors).includes(report.verdict) || !Array.isArray(report.findings)) return false
+  if (report.verdict === 'clear') return report.completed === report.total && report.findings.length === 0
+  return report.findings.every(finding =>
+    Number.isInteger(finding?.round) && finding.round >= 1 && finding.round <= report.total &&
+    typeof finding.detail === 'string' && typeof finding.category === 'string' &&
+    Object.keys(securityColors).includes(finding.severity)
+  )
 }
 
 const handleEvent = (event: {
   type: string
+  data?: SecurityReport
   text?: string
   model?: string
   success?: boolean
@@ -949,6 +1100,15 @@ const handleEvent = (event: {
   video_url?: string
   mime_type?: string
 }) => {
+  if (isSecurityTest.value) {
+    // Only the backend's redacted findings and progress belong in this mode.
+    if (status.value !== 'connecting') return
+    if (event.type === 'security_result') {
+      securityReport.value = validSecurityReport(event.data) ? event.data : null
+      return
+    }
+    if (!['status', 'test_complete', 'error'].includes(event.type)) return
+  }
   switch (event.type) {
     case 'test_start':
       addLine(t('admin.accounts.connectedToApi'), 'text-green-400')
@@ -1017,7 +1177,7 @@ const handleEvent = (event: {
       break
 
     case 'status':
-      if (event.text) {
+      if (typeof event.text === 'string' && event.text) {
         addLine(event.text, 'text-cyan-300')
       }
       break
@@ -1028,7 +1188,10 @@ const handleEvent = (event: {
         addLine(streamingContent.value, 'text-green-300')
         streamingContent.value = ''
       }
-      if (event.success) {
+      if (isSecurityTest.value && event.success === true && !securityReport.value) {
+        status.value = 'error'
+        errorMessage.value = t('admin.accounts.openai.security.incomplete')
+      } else if (event.success === true) {
         status.value = 'success'
       } else {
         status.value = 'error'

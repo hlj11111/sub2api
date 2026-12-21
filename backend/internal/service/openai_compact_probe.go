@@ -13,10 +13,14 @@ const (
 	// AccountTestModeCompact drives the remote-compaction probe test
 	// (native v2: streaming /responses with a compaction_trigger input item).
 	AccountTestModeCompact = "compact"
+	// AccountTestModeSecurity observes isolated model responses without executing tools.
+	AccountTestModeSecurity = "security"
 )
 
 func normalizeAccountTestMode(mode string) string {
 	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case AccountTestModeSecurity:
+		return AccountTestModeSecurity
 	case AccountTestModeCompact:
 		return AccountTestModeCompact
 	default:
